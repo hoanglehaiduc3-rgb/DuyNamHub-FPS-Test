@@ -1200,7 +1200,6 @@ local Autofarm = {
     sellFromPos = nil,
     debugHud = false, -- on-screen farm log (OFF by default; toggle in Farm tab)
     enterMines = false, -- optional Join Mines toggle
-    kingMineSearch = true, -- Auto Search King Pickaxe in nearby mineshafts
     mineDetectRange = 3000, -- only path to mines within this flat distance
     skipMinesUntil = {},
     _activeMine = nil,
@@ -18980,7 +18979,7 @@ function S.autofarmVisitMine(mine)
     end
 
     -- Scan this streamed mineshaft once for the King's pickaxe before normal mine work.
-    if Autofarm.kingMineSearch == true and not S.hasKingPickaxe() then
+    if type(CoreFarm) == "table" and CoreFarm.kingMineSearch == true and (CoreFarm.openAll == true or CoreFarm._ownedRun == true) and not S.hasKingPickaxe() then
         S.autofarmSearchKingPickaxeInMine(mine, entrance)
     end
     if S.autofarmVisitStale() then
@@ -19400,7 +19399,7 @@ function S.runAutofarmCycle()
     end
 
     -- With no King's pickaxe yet, check each nearby mineshaft once before route loot.
-    if Autofarm.kingMineSearch == true and not S.hasKingPickaxe() then
+    if type(CoreFarm) == "table" and CoreFarm.kingMineSearch == true and (CoreFarm.openAll == true or CoreFarm._ownedRun == true) and not S.hasKingPickaxe() then
         local kingMine = S.findMineBesideOnCruise(true)
         if kingMine then
             S.holdAutofarmCruise("king pickaxe mine scan")
@@ -26552,6 +26551,7 @@ CoreFarm = {
     rescans = 2,
     joinDungeon = false,
     joinMines = false,
+    kingMineSearch = true,
     chestTypes = coreChestDefaults,
     laps = 0,
 }
@@ -27327,6 +27327,14 @@ function S.buildCoreTab(Window)
         Callback = function() end,
     })
     tab:CreateToggle({
+        Name = "Search for King's Pickaxe in Mines",
+        CurrentValue = CoreFarm.kingMineSearch == true,
+        Flag = "miyugui_core_king_mine_search",
+        Callback = function(value)
+            CoreFarm.kingMineSearch = value == true
+        end,
+    })
+    tab:CreateToggle({
         Name = "Kill mobs on the way",
         CurrentValue = false,
         Flag = "miyugui_kill_mobs",
@@ -27713,14 +27721,7 @@ function S.buildAutofarmTab(Window)
             S.EPick.enabled = value == true
         end,
     })
-    FarmTab:CreateToggle({
-        Name = "Auto Search King's Pickaxe in Mines",
-        CurrentValue = Autofarm.kingMineSearch == true,
-        Flag = "terra_af_king_mine_search",
-        Callback = function(value)
-            Autofarm.kingMineSearch = value == true
-        end,
-    })
+
 
     FarmTab:CreateToggle({
         Name = "Go to Drill before Church Save",
