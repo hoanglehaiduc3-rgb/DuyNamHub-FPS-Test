@@ -7,5 +7,6 @@ Performance changes:
 - Stop a chest chain immediately when a visit fails; count repeated failures toward the 12-attempt skip.
 - Cache the chest target list for 0.75 seconds to reduce repeated full-world scans.
 - Disable verbose Auto Pickup Gear debug output by default.
+- After clearing a Soul Prison, hold near it and sweep loot for up to 5 seconds within 180 studs, using bounded pickup passes.
 
 Use `DuyNamHub.lua` for the test build.
