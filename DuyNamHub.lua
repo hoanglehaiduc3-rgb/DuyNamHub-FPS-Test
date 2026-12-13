@@ -15979,9 +15979,6 @@ function S.openChestInstant(chest)
     if not S.isChestEspTarget(chest) then
         return false
     end
-    if not S.chestHasProximityPrompt(chest) then
-        return false
-    end
 
     local root = S.getRoot()
     local savedDistance = Autofarm.distance
@@ -22380,10 +22377,7 @@ function S.findChestForAutofarm()
         if not S.chestMatchesAutofarmWhitelist(model) then
             return
         end
-        if not S.chestHasProximityPrompt(model) then
-            S.markAutofarmChestAttemptMiss(model, 2)
-            return
-        end
+
         local dist = S.getFlatDistanceToPlayer(model)
         if dist <= reach and dist < bestDist then
                     bestDist = dist
@@ -22520,12 +22514,10 @@ function S.autofarmVisitChest(chest)
     if S.isChestPadlocked(chest) or not S.chestMatchesAutofarmWhitelist(chest) then
         return false
     end
-    if not S.chestHasProximityPrompt(chest) then
-        return false
-    end
 
     local savedDist = Autofarm.distance or S.syncAutofarmDistanceFromRoot()
     local prompts = S.collectProximityPrompts(chest)
+    local hadChestPromptAtStart = #prompts > 0
     local chestPos = S.getInstancePosition(chest) or S.getItemPosition(chest)
     local prompt = prompts[1]
     local promptPos = (prompt and S.getPromptWorldPosition(prompt)) or chestPos
@@ -22647,7 +22639,8 @@ function S.autofarmVisitChest(chest)
         do
             local tw = os.clock()
             while os.clock() - tw < 0.4 do
-                if not chestPromptLive()
+                if (hadChestPromptAtStart and not chestPromptLive())
+                    or not chest.Parent
                     or (tonumber(LocalPlayer:GetAttribute("Cores")) or 0) > coresBefore
                     or S.playerGuiSaysChestLocked(ignoreToasts)
                     or S.isChestMarkedLocked(chest)
@@ -22666,7 +22659,7 @@ function S.autofarmVisitChest(chest)
             opened = false
             break
         end
-        if not chestPromptLive() or coresAfter > coresBefore then
+        if not chest.Parent or (hadChestPromptAtStart and not chestPromptLive()) or coresAfter > coresBefore then
             opened = true
                     break
                 end
