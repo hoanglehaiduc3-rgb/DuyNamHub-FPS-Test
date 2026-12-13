@@ -8,6 +8,6 @@ Performance changes:
 - Cache the chest target list for 0.75 seconds to reduce repeated full-world scans.
 - Disable verbose Auto Pickup Gear debug output by default.
 - After clearing a Soul Prison, hold near it and sweep loot for up to 5 seconds within 180 studs, using bounded pickup passes.
-- Farm tab toggle `Auto Search King's Pickaxe in Mines` (on by default): while the King's pickaxe is missing, visit nearby mineshafts (default radius 3,000 studs), stream the shaft, search within 900 studs of its entrance, and try the existing gear pickup flow. Each shaft is checked once per 180 seconds; independent of the Join Mines toggle.
+- Core tab toggle `Search for King's Pickaxe in Mines` (on by default): only during `Open all chests`, and while the King's pickaxe is missing, visit nearby mineshafts (default radius 3,000 studs), stream the shaft, search within 900 studs of its entrance, and try the existing gear pickup flow. Each shaft is checked once per 180 seconds; independent of the Join Mines toggle.
 
 Use `DuyNamHub.lua` for the test build.
