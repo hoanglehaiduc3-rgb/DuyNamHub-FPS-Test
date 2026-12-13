@@ -11377,6 +11377,89 @@ function S.collectWorldPickaxesNearby(range)
     return list
 end
 
+-- Find and pick up a King's pickaxe inside the mineshaft currently being visited.
+function S.isKingPickaxeWorldItem(item)
+    if not item or not S.isPickaxeWorldItem(item) then
+        return false
+    end
+    local blob = string.lower((item.Name or "") .. " " .. tostring(item:GetAttribute("DisplayName") or ""))
+    blob = blob:gsub("[^%a]", "")
+    return blob:find("king", 1, true) ~= nil and not blob:find("kingslayer", 1, true)
+end
+
+function S.hasKingPickaxe()
+    local kingRank = S.getPickaxeRank("Pickaxe_Kings")
+    return S.findToolInInventory(function(tool)
+        return S.isPickaxeTool(tool) and S.getPickaxeRank(tool.Name) >= kingRank
+    end) ~= nil
+end
+
+function S.collectKingPickaxesInMine(mine, entrance, radius)
+    local list = {}
+    if not mine or not entrance then
+        return list
+    end
+    radius = tonumber(radius) or 900
+    S.forEachWorldLootItem(function(item)
+        if not item or not item.Parent or not S.isKingPickaxeWorldItem(item)
+            or CollectionService:HasTag(item, "ShopItem") or S.isHardExcluded(item) then
+            return
+        end
+        local pos = S.getItemPosition(item)
+        if not pos then
+            return
+        end
+        local flat = Vector3.new(pos.X - entrance.X, 0, pos.Z - entrance.Z).Magnitude
+        local vertical = math.abs(pos.Y - entrance.Y)
+        local insideMine = false
+        pcall(function()
+            insideMine = item:IsDescendantOf(mine)
+        end)
+        if insideMine or (flat <= radius and vertical <= 2500) then
+            list[#list + 1] = { item = item, dist = flat + vertical * 0.05 }
+        end
+    end)
+    table.sort(list, function(a, b)
+        return a.dist < b.dist
+    end)
+    return list
+end
+
+function S.autofarmSearchKingPickaxeInMine(mine, entrance)
+    if S.hasKingPickaxe() then
+        return false
+    end
+    local list = S.collectKingPickaxesInMine(mine, entrance, 900)
+    if #list == 0 then
+        S.farmLog("king scan", "none in " .. tostring(mine and mine.Name or "mine"))
+        return false
+    end
+
+    local picker = S.EPick
+    for _, entry in ipairs(list) do
+        if S.autofarmVisitStale() then
+            break
+        end
+        local item = entry.item
+        if item and item.Parent then
+            S.farmLog("king found", tostring(item.Name))
+            local picked = false
+            if picker and type(picker.pickup) == "function" then
+                local ok, result = pcall(picker.pickup, item)
+                picked = ok and result == true
+            else
+                local ok, result = pcall(S.equipWorldGearItem, item)
+                picked = ok and result == true
+            end
+            if picked or S.hasKingPickaxe() then
+                S.farmLog("king picked", tostring(item.Name))
+                return true
+            end
+            task.wait(0.1)
+        end
+    end
+    return S.hasKingPickaxe()
+end
 -- Aggressive gear grab for Scrap seek (uses full Auto Equip Best categories).
 function S.scrapSeekEquipPickaxesNearby(range)
     range = range or 650
@@ -18815,6 +18898,14 @@ function S.autofarmVisitMine(mine)
         S.streamMineInterior(mine, 8, 90)
     end)
     task.wait(0.2)
+    if S.autofarmVisitStale() then
+        return leave("stale", 90)
+    end
+
+    -- Scan this streamed mineshaft once for the King's pickaxe before normal mine work.
+    if not S.hasKingPickaxe() then
+        S.autofarmSearchKingPickaxeInMine(mine, entrance)
+    end
     if S.autofarmVisitStale() then
         return leave("stale", 90)
     end
