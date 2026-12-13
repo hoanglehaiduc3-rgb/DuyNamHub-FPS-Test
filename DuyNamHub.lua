@@ -11429,10 +11429,15 @@ function S.autofarmSearchKingPickaxeInMine(mine, entrance)
     if S.hasKingPickaxe() then
         return false
     end
+    local function markScanned(result)
+        Autofarm._kingMineScanUntil = Autofarm._kingMineScanUntil or setmetatable({}, { __mode = "k" })
+        Autofarm._kingMineScanUntil[mine] = tick() + 180
+        return result == true
+    end
     local list = S.collectKingPickaxesInMine(mine, entrance, 900)
     if #list == 0 then
         S.farmLog("king scan", "none in " .. tostring(mine and mine.Name or "mine"))
-        return false
+        return markScanned(false)
     end
 
     local picker = S.EPick
@@ -11453,12 +11458,12 @@ function S.autofarmSearchKingPickaxeInMine(mine, entrance)
             end
             if picked or S.hasKingPickaxe() then
                 S.farmLog("king picked", tostring(item.Name))
-                return true
+                return markScanned(true)
             end
             task.wait(0.1)
         end
     end
-    return S.hasKingPickaxe()
+    return markScanned(S.hasKingPickaxe())
 end
 -- Aggressive gear grab for Scrap seek (uses full Auto Equip Best categories).
 function S.scrapSeekEquipPickaxesNearby(range)
@@ -18779,35 +18784,43 @@ end
 
 function S.collectAutofarmMinesLikeEsp()
     local range = S.getAutofarmMineDetectRange()
+    local now = os.clock()
+    local models = Autofarm._mineModelCache
+    if not models or now >= (Autofarm._mineModelCacheUntil or 0) then
+        models = {}
+        S.scanWorldModels(function(inst)
+            if S.isMineRoot(inst) then
+                models[#models + 1] = inst
+            end
+        end)
+        Autofarm._mineModelCache = models
+        Autofarm._mineModelCacheUntil = now + 0.75
+    end
+
     local list = {}
-
-    S.scanWorldModels(function(inst)
-        if not S.isMineRoot(inst) then
-            return
+    for _, inst in ipairs(models) do
+        if inst and inst.Parent and S.isMineRoot(inst) then
+            local espDist = S.getFlatDistanceToPlayer(inst)
+            if espDist <= range then
+                local travel = S.getMineEntranceWorldPos(inst)
+                if travel then
+                    table.insert(list, {
+                        mine = inst,
+                        espDist = espDist,
+                        travel = travel,
+                        travelDist = S.getFlatDistanceFromPosition(travel),
+                    })
+                end
+            end
         end
-        local espDist = S.getFlatDistanceToPlayer(inst)
-        if espDist > range then
-            return
-        end
-        local travel = S.getMineEntranceWorldPos(inst)
-        if not travel then
-            return
-        end
-        table.insert(list, {
-            mine = inst,
-            espDist = espDist,
-            travel = travel,
-            travelDist = S.getFlatDistanceFromPosition(travel),
-        })
-    end)
-
+    end
     return list
 end
 
 -- Mine within mineDetectRange (~3k) + travel to EntranceHitbox.
-function S.findMineBesideOnCruise()
+function S.findMineBesideOnCruise(forceKingSearch)
     local root = S.getRoot()
-    if not root or Autofarm.enterMines == false then
+    if not root or (Autofarm.enterMines == false and forceKingSearch ~= true) then
         return nil
     end
     if tick() < (Autofarm.suppressMinesUntil or 0) then
@@ -18815,13 +18828,15 @@ function S.findMineBesideOnCruise()
     end
 
     local skips = Autofarm.skipMinesUntil or {}
+    local kingChecked = Autofarm._kingMineScanUntil or {}
     local now = tick()
     local best, bestDist = nil, math.huge
     local range = S.getAutofarmMineDetectRange()
 
     for _, entry in ipairs(S.collectAutofarmMinesLikeEsp()) do
         local mine = entry.mine
-        if not (skips[mine] and now < skips[mine]) then
+        local alreadyKingScanned = forceKingSearch == true and kingChecked[mine] and now < kingChecked[mine]
+        if not alreadyKingScanned and not (skips[mine] and now < skips[mine]) then
             -- Prefer entrance reach; fallback espDist so nearby mines still count.
             local dist = entry.travelDist
             if typeof(dist) ~= "number" or dist ~= dist then
@@ -18837,6 +18852,67 @@ function S.findMineBesideOnCruise()
     return best
 end
 
+function S.autofarmVisitMineForKing(mine)
+    if not mine or S.autofarmCycleShouldAbort() or S.hasKingPickaxe() then
+        return false
+    end
+    local entrance = S.getMineEntranceWorldPos(mine)
+    local root = S.getRoot()
+    if not entrance or not root then
+        return false
+    end
+
+    local savedDist = Autofarm.distance or S.syncAutofarmDistanceFromRoot()
+    Autofarm._activeMine = mine
+    Autofarm._visitGen = Autofarm._cycleGen
+    Autofarm._busySince = tick()
+    local function finish(result, cooldown)
+        Autofarm._kingMineScanUntil = Autofarm._kingMineScanUntil or setmetatable({}, { __mode = "k" })
+        Autofarm._kingMineScanUntil[mine] = tick() + (cooldown or 180)
+        local stale = Autofarm._cycleGen ~= Autofarm._visitGen
+        if not stale and Autofarm.enabled and not S.autofarmCycleShouldAbort() then
+            Autofarm.distance = savedDist
+            S.setAutofarmPose(savedDist)
+            S.setAutofarmPlatformStand(true)
+            S.ensureAutofarmAntiFall(true)
+            S.lockAutofarmHover(true)
+        end
+        if Autofarm._activeMine == mine then
+            Autofarm._activeMine = nil
+        end
+        return result == true
+    end
+
+    S.cancelAutofarmTween()
+    S.ensureAutofarmAntiFall(true)
+    S.lockAutofarmHover(true)
+    S.farmLog("king mine go", tostring(mine.Name))
+    S.autofarmTweenTowardWorldPos(entrance)
+    if S.autofarmVisitStale() then
+        return finish(false, 90)
+    end
+
+    root = S.getRoot()
+    local arriveFlat = root and Vector3.new(root.Position.X - entrance.X, 0, root.Position.Z - entrance.Z).Magnitude or math.huge
+    if arriveFlat > 55 then
+        S.farmLog("king mine miss", string.format("flat=%.0f", arriveFlat))
+        return finish(false, 90)
+    end
+
+    S.holdAutofarmAtEntrance(mine)
+    pcall(S.requestStreamAround, entrance, 1.2)
+    pcall(S.streamMineInterior, mine, 8, 90)
+    task.wait(0.2)
+    if S.autofarmVisitStale() then
+        return finish(false, 90)
+    end
+
+    local picked = false
+    local ok, result = pcall(S.autofarmSearchKingPickaxeInMine, mine, entrance)
+    picked = ok and result == true
+    S.farmLog(picked and "king mine done" or "king mine empty", tostring(mine.Name))
+    return finish(picked, 180)
+end
 -- Tween to Gate_Mineshaft.EntranceHitbox → one short dig → leave. Never re-pin.
 function S.autofarmVisitMine(mine)
     if not mine or S.autofarmCycleShouldAbort() then
@@ -19322,6 +19398,15 @@ function S.runAutofarmCycle()
         return
     end
 
+    -- With no King's pickaxe yet, check each nearby mineshaft once before route loot.
+    if not S.hasKingPickaxe() then
+        local kingMine = S.findMineBesideOnCruise(true)
+        if kingMine then
+            S.holdAutofarmCruise("king pickaxe mine scan")
+            S.autofarmVisitMineForKing(kingMine)
+            return
+        end
+    end
     if not S.coreChestsOnly() and S.hasAutofarmLootInRange() then
         S.holdAutofarmCruise("loot")
         S.autofarmLootPass()
