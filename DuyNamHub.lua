@@ -1200,6 +1200,7 @@ local Autofarm = {
     sellFromPos = nil,
     debugHud = false, -- on-screen farm log (OFF by default; toggle in Farm tab)
     enterMines = false, -- optional Join Mines toggle
+    kingMineSearch = true, -- Auto Search King Pickaxe in nearby mineshafts
     mineDetectRange = 3000, -- only path to mines within this flat distance
     skipMinesUntil = {},
     _activeMine = nil,
@@ -18979,7 +18980,7 @@ function S.autofarmVisitMine(mine)
     end
 
     -- Scan this streamed mineshaft once for the King's pickaxe before normal mine work.
-    if not S.hasKingPickaxe() then
+    if Autofarm.kingMineSearch == true and not S.hasKingPickaxe() then
         S.autofarmSearchKingPickaxeInMine(mine, entrance)
     end
     if S.autofarmVisitStale() then
@@ -19399,7 +19400,7 @@ function S.runAutofarmCycle()
     end
 
     -- With no King's pickaxe yet, check each nearby mineshaft once before route loot.
-    if not S.hasKingPickaxe() then
+    if Autofarm.kingMineSearch == true and not S.hasKingPickaxe() then
         local kingMine = S.findMineBesideOnCruise(true)
         if kingMine then
             S.holdAutofarmCruise("king pickaxe mine scan")
@@ -27710,6 +27711,14 @@ function S.buildAutofarmTab(Window)
         Callback = function(value)
             S.EPick = S.EPick or {}
             S.EPick.enabled = value == true
+        end,
+    })
+    FarmTab:CreateToggle({
+        Name = "Auto Search King's Pickaxe in Mines",
+        CurrentValue = Autofarm.kingMineSearch == true,
+        Flag = "terra_af_king_mine_search",
+        Callback = function(value)
+            Autofarm.kingMineSearch = value == true
         end,
     })
 
