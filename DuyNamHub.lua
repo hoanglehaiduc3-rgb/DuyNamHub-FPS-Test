@@ -18145,7 +18145,7 @@ function S.returnToAutofarmPocket()
 end
 
 -- Stop and loot exactly like Auto Loot tab (runLootCycle), max range, ultra fast.
-function S.autofarmLootPass()
+function S.autofarmLootPass(rangeOverride, maxCyclesOverride)
     if not Autofarm.enabled then
         return 0
     end
@@ -18157,11 +18157,12 @@ function S.autofarmLootPass()
     Loot.autoDropAfterLoot = false
     Loot.autoEquipBag = true
 
-    local range = S.getAutofarmLootRange()
+    local range = math.max(1, tonumber(rangeOverride) or S.getAutofarmLootRange())
     local looted = 0
     local empty = 0
+    local maxCycles = math.clamp(math.floor(tonumber(maxCyclesOverride) or 48), 1, 48)
 
-    for _ = 1, 48 do
+    for _ = 1, maxCycles do
         if not Autofarm.enabled then
             break
         end
@@ -19177,6 +19178,32 @@ function S.runAutofarmCycle()
                     S.autofarmVisitChest(lateChest)
                     Autofarm._soulPrisonHold = false
                     return
+                end
+                -- Stay at Soul Prison for a short, local loot sweep before resuming the route.
+                if spPos then
+                    S.autofarmTweenTowardWorldPos(spPos)
+                    pcall(S.requestStreamAround, spPos, 0.7)
+                    S.lockAutofarmHover(true)
+                    S.ensureAutofarmAntiFall(true)
+                    S.setAutofarmPlatformStand(true)
+                    local sweepStarted = os.clock()
+                    local sweepSeconds = 5
+                    local sweepRadius = 180
+                    while Autofarm.enabled and Autofarm.openChests == true
+                        and not S.autofarmCycleShouldAbort()
+                        and os.clock() - sweepStarted < sweepSeconds do
+                        if S.autofarmVisitStale and S.autofarmVisitStale() then
+                            break
+                        end
+                        if S.isBagFull() then
+                            break
+                        end
+                        if S.hasAutofarmLootInRange(sweepRadius) then
+                            S.autofarmLootPass(sweepRadius, 4)
+                        else
+                            task.wait(0.5)
+                        end
+                    end
                 end
                 Autofarm._soulPrisonDone = Autofarm._soulPrisonDone or {}
                 Autofarm._soulPrisonDone[sp] = tick() + 180
