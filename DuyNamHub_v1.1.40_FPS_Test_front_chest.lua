@@ -11377,6 +11377,94 @@ function S.collectWorldPickaxesNearby(range)
     return list
 end
 
+-- Find and pick up a King's pickaxe inside the mineshaft currently being visited.
+function S.isKingPickaxeWorldItem(item)
+    if not item or not S.isPickaxeWorldItem(item) then
+        return false
+    end
+    local blob = string.lower((item.Name or "") .. " " .. tostring(item:GetAttribute("DisplayName") or ""))
+    blob = blob:gsub("[^%a]", "")
+    return blob:find("king", 1, true) ~= nil and not blob:find("kingslayer", 1, true)
+end
+
+function S.hasKingPickaxe()
+    local kingRank = S.getPickaxeRank("Pickaxe_Kings")
+    return S.findToolInInventory(function(tool)
+        return S.isPickaxeTool(tool) and S.getPickaxeRank(tool.Name) >= kingRank
+    end) ~= nil
+end
+
+function S.collectKingPickaxesInMine(mine, entrance, radius)
+    local list = {}
+    if not mine or not entrance then
+        return list
+    end
+    radius = tonumber(radius) or 900
+    S.forEachWorldLootItem(function(item)
+        if not item or not item.Parent or not S.isKingPickaxeWorldItem(item)
+            or CollectionService:HasTag(item, "ShopItem") or S.isHardExcluded(item) then
+            return
+        end
+        local pos = S.getItemPosition(item)
+        if not pos then
+            return
+        end
+        local flat = Vector3.new(pos.X - entrance.X, 0, pos.Z - entrance.Z).Magnitude
+        local vertical = math.abs(pos.Y - entrance.Y)
+        local insideMine = false
+        pcall(function()
+            insideMine = item:IsDescendantOf(mine)
+        end)
+        if insideMine or (flat <= radius and vertical <= 2500) then
+            list[#list + 1] = { item = item, dist = flat + vertical * 0.05 }
+        end
+    end)
+    table.sort(list, function(a, b)
+        return a.dist < b.dist
+    end)
+    return list
+end
+
+function S.autofarmSearchKingPickaxeInMine(mine, entrance)
+    if S.hasKingPickaxe() then
+        return false
+    end
+    local function markScanned(result)
+        Autofarm._kingMineScanUntil = Autofarm._kingMineScanUntil or setmetatable({}, { __mode = "k" })
+        Autofarm._kingMineScanUntil[mine] = tick() + 180
+        return result == true
+    end
+    local list = S.collectKingPickaxesInMine(mine, entrance, 900)
+    if #list == 0 then
+        S.farmLog("king scan", "none in " .. tostring(mine and mine.Name or "mine"))
+        return markScanned(false)
+    end
+
+    local picker = S.EPick
+    for _, entry in ipairs(list) do
+        if S.autofarmVisitStale() then
+            break
+        end
+        local item = entry.item
+        if item and item.Parent then
+            S.farmLog("king found", tostring(item.Name))
+            local picked = false
+            if picker and type(picker.pickup) == "function" then
+                local ok, result = pcall(picker.pickup, item)
+                picked = ok and result == true
+            else
+                local ok, result = pcall(S.equipWorldGearItem, item)
+                picked = ok and result == true
+            end
+            if picked or S.hasKingPickaxe() then
+                S.farmLog("king picked", tostring(item.Name))
+                return markScanned(true)
+            end
+            task.wait(0.1)
+        end
+    end
+    return markScanned(S.hasKingPickaxe())
+end
 -- Aggressive gear grab for Scrap seek (uses full Auto Equip Best categories).
 function S.scrapSeekEquipPickaxesNearby(range)
     range = range or 650
@@ -18758,35 +18846,43 @@ end
 
 function S.collectAutofarmMinesLikeEsp()
     local range = S.getAutofarmMineDetectRange()
+    local now = os.clock()
+    local models = Autofarm._mineModelCache
+    if not models or now >= (Autofarm._mineModelCacheUntil or 0) then
+        models = {}
+        S.scanWorldModels(function(inst)
+            if S.isMineRoot(inst) then
+                models[#models + 1] = inst
+            end
+        end)
+        Autofarm._mineModelCache = models
+        Autofarm._mineModelCacheUntil = now + 0.75
+    end
+
     local list = {}
-
-    S.scanWorldModels(function(inst)
-        if not S.isMineRoot(inst) then
-            return
+    for _, inst in ipairs(models) do
+        if inst and inst.Parent and S.isMineRoot(inst) then
+            local espDist = S.getFlatDistanceToPlayer(inst)
+            if espDist <= range then
+                local travel = S.getMineEntranceWorldPos(inst)
+                if travel then
+                    table.insert(list, {
+                        mine = inst,
+                        espDist = espDist,
+                        travel = travel,
+                        travelDist = S.getFlatDistanceFromPosition(travel),
+                    })
+                end
+            end
         end
-        local espDist = S.getFlatDistanceToPlayer(inst)
-        if espDist > range then
-            return
-        end
-        local travel = S.getMineEntranceWorldPos(inst)
-        if not travel then
-            return
-        end
-        table.insert(list, {
-            mine = inst,
-            espDist = espDist,
-            travel = travel,
-            travelDist = S.getFlatDistanceFromPosition(travel),
-        })
-    end)
-
+    end
     return list
 end
 
 -- Mine within mineDetectRange (~3k) + travel to EntranceHitbox.
-function S.findMineBesideOnCruise()
+function S.findMineBesideOnCruise(forceKingSearch)
     local root = S.getRoot()
-    if not root or Autofarm.enterMines == false then
+    if not root or (Autofarm.enterMines == false and forceKingSearch ~= true) then
         return nil
     end
     if tick() < (Autofarm.suppressMinesUntil or 0) then
@@ -18794,13 +18890,15 @@ function S.findMineBesideOnCruise()
     end
 
     local skips = Autofarm.skipMinesUntil or {}
+    local kingChecked = Autofarm._kingMineScanUntil or {}
     local now = tick()
     local best, bestDist = nil, math.huge
     local range = S.getAutofarmMineDetectRange()
 
     for _, entry in ipairs(S.collectAutofarmMinesLikeEsp()) do
         local mine = entry.mine
-        if not (skips[mine] and now < skips[mine]) then
+        local alreadyKingScanned = forceKingSearch == true and kingChecked[mine] and now < kingChecked[mine]
+        if not alreadyKingScanned and not (skips[mine] and now < skips[mine]) then
             -- Prefer entrance reach; fallback espDist so nearby mines still count.
             local dist = entry.travelDist
             if typeof(dist) ~= "number" or dist ~= dist then
@@ -18816,6 +18914,67 @@ function S.findMineBesideOnCruise()
     return best
 end
 
+function S.autofarmVisitMineForKing(mine)
+    if not mine or S.autofarmCycleShouldAbort() or S.hasKingPickaxe() then
+        return false
+    end
+    local entrance = S.getMineEntranceWorldPos(mine)
+    local root = S.getRoot()
+    if not entrance or not root then
+        return false
+    end
+
+    local savedDist = Autofarm.distance or S.syncAutofarmDistanceFromRoot()
+    Autofarm._activeMine = mine
+    Autofarm._visitGen = Autofarm._cycleGen
+    Autofarm._busySince = tick()
+    local function finish(result, cooldown)
+        Autofarm._kingMineScanUntil = Autofarm._kingMineScanUntil or setmetatable({}, { __mode = "k" })
+        Autofarm._kingMineScanUntil[mine] = tick() + (cooldown or 180)
+        local stale = Autofarm._cycleGen ~= Autofarm._visitGen
+        if not stale and Autofarm.enabled and not S.autofarmCycleShouldAbort() then
+            Autofarm.distance = savedDist
+            S.setAutofarmPose(savedDist)
+            S.setAutofarmPlatformStand(true)
+            S.ensureAutofarmAntiFall(true)
+            S.lockAutofarmHover(true)
+        end
+        if Autofarm._activeMine == mine then
+            Autofarm._activeMine = nil
+        end
+        return result == true
+    end
+
+    S.cancelAutofarmTween()
+    S.ensureAutofarmAntiFall(true)
+    S.lockAutofarmHover(true)
+    S.farmLog("king mine go", tostring(mine.Name))
+    S.autofarmTweenTowardWorldPos(entrance)
+    if S.autofarmVisitStale() then
+        return finish(false, 90)
+    end
+
+    root = S.getRoot()
+    local arriveFlat = root and Vector3.new(root.Position.X - entrance.X, 0, root.Position.Z - entrance.Z).Magnitude or math.huge
+    if arriveFlat > 55 then
+        S.farmLog("king mine miss", string.format("flat=%.0f", arriveFlat))
+        return finish(false, 90)
+    end
+
+    S.holdAutofarmAtEntrance(mine)
+    pcall(S.requestStreamAround, entrance, 1.2)
+    pcall(S.streamMineInterior, mine, 8, 90)
+    task.wait(0.2)
+    if S.autofarmVisitStale() then
+        return finish(false, 90)
+    end
+
+    local picked = false
+    local ok, result = pcall(S.autofarmSearchKingPickaxeInMine, mine, entrance)
+    picked = ok and result == true
+    S.farmLog(picked and "king mine done" or "king mine empty", tostring(mine.Name))
+    return finish(picked, 180)
+end
 -- Tween to Gate_Mineshaft.EntranceHitbox → one short dig → leave. Never re-pin.
 function S.autofarmVisitMine(mine)
     if not mine or S.autofarmCycleShouldAbort() then
@@ -18877,6 +19036,14 @@ function S.autofarmVisitMine(mine)
         S.streamMineInterior(mine, 8, 90)
     end)
     task.wait(0.2)
+    if S.autofarmVisitStale() then
+        return leave("stale", 90)
+    end
+
+    -- Scan this streamed mineshaft once for the King's pickaxe before normal mine work.
+    if type(CoreFarm) == "table" and CoreFarm.kingMineSearch == true and (CoreFarm.openAll == true or CoreFarm._ownedRun == true) and not S.hasKingPickaxe() then
+        S.autofarmSearchKingPickaxeInMine(mine, entrance)
+    end
     if S.autofarmVisitStale() then
         return leave("stale", 90)
     end
@@ -19293,6 +19460,15 @@ function S.runAutofarmCycle()
         return
     end
 
+    -- With no King's pickaxe yet, check each nearby mineshaft once before route loot.
+    if type(CoreFarm) == "table" and CoreFarm.kingMineSearch == true and (CoreFarm.openAll == true or CoreFarm._ownedRun == true) and not S.hasKingPickaxe() then
+        local kingMine = S.findMineBesideOnCruise(true)
+        if kingMine then
+            S.holdAutofarmCruise("king pickaxe mine scan")
+            S.autofarmVisitMineForKing(kingMine)
+            return
+        end
+    end
     if not S.coreChestsOnly() and S.hasAutofarmLootInRange() then
         S.holdAutofarmCruise("loot")
         S.autofarmLootPass()
@@ -22447,16 +22623,6 @@ function S.findChestForAutofarm()
         if not model or not model.Parent then
             return
         end
-        -- A successful visit means this chest has been looted. Keep it out of
-        -- the scan cache briefly so a still-replicated model is not reopened.
-        Autofarm._openedChestSkipUntil = Autofarm._openedChestSkipUntil
-            or setmetatable({}, { __mode = "k" })
-        local openedUntil = Autofarm._openedChestSkipUntil[model]
-        if openedUntil and tick() < openedUntil then
-            return
-        elseif openedUntil then
-            Autofarm._openedChestSkipUntil[model] = nil
-        end
         Autofarm._chestVisitSkipUntil = Autofarm._chestVisitSkipUntil
             or setmetatable({}, { __mode = "k" })
         local missUntil = Autofarm._chestVisitSkipUntil[model]
@@ -22790,12 +22956,6 @@ function S.autofarmVisitChest(chest)
     local longSkip = tonumber(Autofarm.lockedChestSkipSeconds) or 180
     if ok then
         Autofarm.chestFailCount[chest] = nil
-        Autofarm._openedChestSkipUntil = Autofarm._openedChestSkipUntil
-            or setmetatable({}, { __mode = "k" })
-        local resolvedChest = (S.resolveDungeonChestModel and S.resolveDungeonChestModel(chest)) or chest
-        if resolvedChest then
-            Autofarm._openedChestSkipUntil[resolvedChest] = tick() + 180
-        end
     elseif lockedHit or S.isChestMarkedLocked(chest) or S.isChestPadlocked(chest) then
         -- Only a confirmed replicated lock or an explicit locked result enters
         -- the locked-chest blacklist. A generic open failure is not proof of a lock.
@@ -26451,6 +26611,7 @@ CoreFarm = {
     rescans = 2,
     joinDungeon = false,
     joinMines = false,
+    kingMineSearch = true,
     chestTypes = coreChestDefaults,
     laps = 0,
 }
@@ -27226,6 +27387,14 @@ function S.buildCoreTab(Window)
         Callback = function() end,
     })
     tab:CreateToggle({
+        Name = "Search for King's Pickaxe in Mines",
+        CurrentValue = CoreFarm.kingMineSearch == true,
+        Flag = "miyugui_core_king_mine_search",
+        Callback = function(value)
+            CoreFarm.kingMineSearch = value == true
+        end,
+    })
+    tab:CreateToggle({
         Name = "Kill mobs on the way",
         CurrentValue = false,
         Flag = "miyugui_kill_mobs",
@@ -27612,6 +27781,7 @@ function S.buildAutofarmTab(Window)
             S.EPick.enabled = value == true
         end,
     })
+
 
     FarmTab:CreateToggle({
         Name = "Go to Drill before Church Save",
